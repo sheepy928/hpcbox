@@ -6,23 +6,15 @@ Use one prepared directory per assignment. **The workspace is writable by defaul
 
 ## Install or update on Linux
 
-Use the [latest private release](https://github.com/sheepy928/hpcbox/releases/latest) for Linux x86-64 with glibc 2.34 or newer. Run these commands on the host with GitHub CLI (`gh`) signed into an account that can read this repository. Neither installation nor updates require a Rust toolchain.
-
-For a first install or an upgrade from hpcbox 0.3.x, download the executable and verify its checksum in a fresh directory.
+Run this from any directory on a Linux x86-64 host with glibc 2.34 or newer. Use Bash and [GitHub CLI](https://cli.github.com/) (`gh`) signed in to an account with read access to this private repository.
 
 ```bash
-(
-  set -eu
-  cd "$(mktemp -d)"
-  gh release download --repo sheepy928/hpcbox \
-    --pattern hpcbox-linux-x86_64 --pattern hpcbox-linux-x86_64.sha256
-  sha256sum -c hpcbox-linux-x86_64.sha256
-  install -Dm755 hpcbox-linux-x86_64 "$HOME/.local/bin/hpcbox"
-  "$HOME/.local/bin/hpcbox" --version
-)
+(installer=$(gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' 'repos/sheepy928/hpcbox/contents/install.sh?ref=main') && bash -c "$installer")
 ```
 
-From 0.4.0 onward, run the copy you want to update. Use an absolute path when you have several installations.
+The [installer](https://github.com/sheepy928/hpcbox/blob/main/install.sh) verifies the [latest release](https://github.com/sheepy928/hpcbox/releases/latest) and installs a standalone binary at `~/.local/bin/hpcbox`. It also upgrades 0.3.x installations there. No checkout, Rust toolchain or root access is needed. If your shell cannot find `hpcbox`, run `export PATH="$HOME/.local/bin:$PATH"`.
+
+From 0.4.0 onward, update from any project. The command updates the copy you invoke. Use `~/.local/bin/hpcbox update` to select this installation explicitly.
 
 ```bash
 hpcbox update --check   # show installed and latest stable versions
@@ -245,7 +237,7 @@ The project builds separately from any parent repository with a complete Rust to
 
 ```bash
 make build         # produces bin/hpcbox
-make check         # rustfmt, Clippy and unit/policy tests
+make check         # rustfmt, Clippy, Rust tests and offline installer tests
 make integration   # real local bwrap, temporary files, simulated Slurm and model endpoints
 make agents        # optional installed CLIs reading a file with local mock models
 make startup       # optional installed Codex and Claude startup in an offline network namespace

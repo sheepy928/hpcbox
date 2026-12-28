@@ -3,7 +3,7 @@ BUILD_DIR := $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target)
 ASSET := hpcbox-linux-$(shell uname -m)
 BUNDLE := $(ASSET).tar.gz
 EXAMPLES := examples/claude.toml examples/codex.toml examples/opencode.toml examples/offline.toml examples/rcb.toml examples/skipjack.toml
-SOURCES := Cargo.toml Cargo.lock .cargo/config.toml $(wildcard src/*.rs src/slurm/*.rs) tests/policy.rs tests/update.rs tests/agents.py tests/e2e.py tests/native.py tests/fake_slurm.py tests/live/cpu.py tests/live/gpu.py
+SOURCES := Cargo.toml Cargo.lock .cargo/config.toml $(wildcard src/*.rs src/slurm/*.rs) install.sh tests/install.sh tests/policy.rs tests/update.rs tests/agents.py tests/e2e.py tests/native.py tests/fake_slurm.py tests/live/cpu.py tests/live/gpu.py
 
 .PHONY: build check integration agents startup bundle
 build:
@@ -14,6 +14,7 @@ check:
 	$(CARGO) fmt --check
 	$(CARGO) clippy --all-targets --locked -- -D warnings
 	$(CARGO) test --locked
+	bash tests/install.sh
 
 integration: build
 	python3 -I tests/e2e.py bin/hpcbox
