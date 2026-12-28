@@ -168,7 +168,7 @@ hpcbox logs 1
 hpcbox logs 1 --stderr
 ```
 
-For GPUs use `hpcbox submit --gpus 1 --cpus 4 --mem-mb 16000 --minutes 30 --script train.sh`. This snapshots the Bash script when submitted. The broker generates all Slurm options. Files that the script later reads from the workspace stay live. `hpcbox cancel 1` requests cancellation of that run's ticket 1. If Slurm refuses a job, `submit` says why and the slot is free again. Jobs may outlive the agent. After the session exits, use `hpcbox --state "$RUN/state" jobs` or `status`, `wait`, `logs` and `cancel` on the host. Only one controller may hold a state at once.
+For GPUs use `hpcbox submit --gpus 1 --cpus 4 --mem-mb 16000 --minutes 30 --script train.sh`. This snapshots the Bash script when submitted. Sizes you leave out come from the script's `#SBATCH` lines. The broker generates all Slurm options, so other `#SBATCH` lines have no effect. The reply lists them. Files that the script later reads from the workspace stay live. `hpcbox cancel 1` requests cancellation of that run's ticket 1. If Slurm refuses a job, `submit` says why and the slot is free again. Jobs may outlive the agent. After the session exits, use `hpcbox --state "$RUN/state" jobs` or `status`, `wait`, `logs` and `cancel` on the host. Only one controller may hold a state at once.
 
 For independent local CPU and memory enforcement, start the launcher in a Slurm job or step with a site-enforced allocation. The built-in process limits have narrower scope. See [the policy guide](POLICY.md) for exact semantics, failure recovery and limitations.
 

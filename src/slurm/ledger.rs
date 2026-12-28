@@ -354,8 +354,12 @@ impl Broker {
                 store_json(&path, &book)?;
                 Ok(json!({"ticket":ticket,"cancel_requested":true}))
             }
-            Request::Submit { resources, payload } => {
+            Request::Submit {
+                mut resources,
+                payload,
+            } => {
                 payload.validate()?;
+                book.policy.default_memory(&mut resources);
                 if let Some(allowed) = &book.policy.allowed_argv {
                     ensure!(
                         matches!(&payload, Payload::Argv(args) if args == allowed),
@@ -424,7 +428,9 @@ impl Broker {
                         ticket.slurm_id = Some(id);
                         ticket.state = "SUBMITTED".into();
                         store_json(&path, &book)?;
-                        return Ok(json!({"ticket":n,"slurm_id":id,"name":name}));
+                        return Ok(
+                            json!({"ticket":n,"slurm_id":id,"name":name,"resources":resources}),
+                        );
                     }
                     Submission::Refused { reason, by_slurm } => (reason, by_slurm),
                 };

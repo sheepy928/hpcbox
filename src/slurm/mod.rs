@@ -1,3 +1,4 @@
+mod directives;
 mod ledger;
 mod scheduler;
 mod step;
@@ -8,6 +9,7 @@ use anyhow::{ensure, Context, Result};
 use clap::Args;
 pub use ledger::{confirm_rejection, worker};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     fs,
     io::Read,
@@ -29,6 +31,7 @@ pub struct Slurm {
     max_nodes: u32,
     max_cpus: u32,
     max_mem_mb: u32,
+    mem_per_cpu_mb: u32,
     max_minutes: u32,
     max_gpus: u32,
     max_active: u32,
@@ -52,6 +55,7 @@ impl Default for Slurm {
             max_nodes: 1,
             max_cpus: 4,
             max_mem_mb: 8192,
+            mem_per_cpu_mb: 1024,
             max_minutes: 60,
             max_gpus: 0,
             max_active: 1,
@@ -69,6 +73,16 @@ impl Slurm {
     pub fn host_network(&self) -> bool {
         self.job_network == Network::Host
     }
+
+    /// Like Slurm, give a job that names no memory a share for each of its CPUs.
+    fn default_memory(&self, r: &mut Resources) {
+        if r.mem_mb == 0 {
+            let mem = self.mem_per_cpu_mb.saturating_mul(r.cpus);
+            let mem = mem.min(self.max_mem_mb);
+            r.mem_mb = mem - mem % r.nodes.max(1);
+        }
+    }
+
     pub fn validate(&mut self, view: &View, state: &Path) -> Result<()> {
         validate_job_apis(&self.api, view, Some(state), self.job_network)?;
         ensure!(self.bin_dir.is_absolute(), "slurm.bin_dir must be absolute");
@@ -132,6 +146,7 @@ impl Slurm {
             (1..=1024).contains(&self.max_nodes)
                 && self.max_cpus > 0
                 && self.max_mem_mb > 0
+                && self.mem_per_cpu_mb > 0
                 && self.max_minutes > 0
                 && self.max_minutes <= 525600
                 && self.max_gpus <= 1024
@@ -172,25 +187,36 @@ fn validate_job_apis(
     Ok(())
 }
 
-#[derive(Clone, Debug, Args, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resources {
-    /// Number of nodes. Each runs one sandbox. Job totals must divide evenly.
-    #[arg(long, default_value_t = 1)]
     #[serde(default = "one_node")]
     nodes: u32,
-    /// Total CPUs across all nodes.
-    #[arg(long, default_value_t = 1)]
     cpus: u32,
-    /// Total memory in MiB across all nodes.
-    #[arg(long, default_value_t = 1024)]
+    /// 0 in a request leaves the amount to the policy.
     mem_mb: u32,
-    /// Requested wall time in whole minutes.
-    #[arg(long, default_value_t = 10)]
     minutes: u32,
-    /// Total NVIDIA GPUs across all nodes.
-    #[arg(long, default_value_t = 0)]
     gpus: u32,
+}
+
+/// The sizes a request names itself. A script's #SBATCH lines can supply the others.
+#[derive(Debug, Default, Args)]
+pub struct Sizes {
+    /// Number of nodes. Each runs one sandbox. Job totals must divide evenly [default: 1].
+    #[arg(long)]
+    pub nodes: Option<u32>,
+    /// Total CPUs across all nodes [default: from the script's #SBATCH lines, else 1].
+    #[arg(long)]
+    pub cpus: Option<u32>,
+    /// Total memory in MiB across all nodes [default: from the script, else a share per CPU].
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub mem_mb: Option<u32>,
+    /// Requested wall time in whole minutes [default: from the script, else 10].
+    #[arg(long)]
+    pub minutes: Option<u32>,
+    /// Total NVIDIA GPUs across all nodes [default: from the script, else 0].
+    #[arg(long)]
+    pub gpus: Option<u32>,
 }
 
 fn one_node() -> u32 {
@@ -215,8 +241,9 @@ impl Resources {
 #[derive(Debug, Args)]
 pub struct Submit {
     #[command(flatten)]
-    resources: Resources,
-    /// Snapshot a Bash script inside the sandbox. Slurm directives are ignored.
+    sizes: Sizes,
+    /// Snapshot a Bash script inside the sandbox. Of its #SBATCH lines only the sizes
+    /// count. The reply lists the others. --array and --dependency are refused.
     #[arg(long, conflicts_with = "command")]
     script: Option<PathBuf>,
     /// Exact guest argv, without a host shell.
@@ -227,7 +254,7 @@ pub struct Submit {
 const MAX_SCRIPT: usize = 128 * 1024;
 
 impl Submit {
-    pub fn request(self) -> Result<Request> {
+    pub fn run(self, broker: impl FnOnce(Request) -> Result<Value>) -> Result<Value> {
         let payload = match self.script {
             Some(path) => {
                 let mut s = String::new();
@@ -238,12 +265,27 @@ impl Submit {
             }
             None => Payload::Argv(self.command),
         };
-        payload.validate()?;
-        Ok(Request::Submit {
-            resources: self.resources,
-            payload,
-        })
+        submit(&self.sizes, payload, broker)
     }
+}
+
+/// Runs in the guest, for the command line and for the MCP tool.
+pub fn submit(
+    sizes: &Sizes,
+    payload: Payload,
+    broker: impl FnOnce(Request) -> Result<Value>,
+) -> Result<Value> {
+    payload.validate()?;
+    let script = match &payload {
+        Payload::Script(text) => text,
+        Payload::Argv(_) => "",
+    };
+    let (resources, ignored) = sizes.resolve(script)?;
+    let mut reply = broker(Request::Submit { resources, payload })?;
+    if !ignored.is_empty() {
+        reply["ignored_sbatch_options"] = ignored.into();
+    }
+    Ok(reply)
 }
 
 #[derive(Serialize, Deserialize, Debug)]

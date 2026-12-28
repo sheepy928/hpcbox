@@ -262,7 +262,11 @@ fn execute() -> Result<i32> {
         Action::Run { options, command } => return run(Policy::load(options, cli.state)?, command),
         Action::Enter { command } => return sandbox::enter(command),
         Action::Worker { dir, task } => return slurm::worker(&dir, task),
-        Action::Submit(submit) => submit.request()?,
+        Action::Submit(submit) => {
+            let reply = submit.run(|request| client(cli.state.as_deref(), request))?;
+            println!("{reply}");
+            return Ok(0);
+        }
         Action::Jobs => Request::Jobs,
         Action::Status { ticket } => Request::Status { ticket },
         Action::Wait {

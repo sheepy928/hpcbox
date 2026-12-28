@@ -150,6 +150,7 @@ Only an explicit `[slurm]` table enables job submissions. `--state` or `state` i
 | `max_nodes` | 1 | Nodes per job, from 1 to 1024. Each node runs one task. |
 | `max_cpus` | 4 | CPUs per job |
 | `max_mem_mb` | 8192 | MiB per job |
+| `mem_per_cpu_mb` | 1024 | MiB for each CPU of a job that names no memory, up to `max_mem_mb` in total. Use the partition's `DefMemPerCPU` to match Slurm. |
 | `max_minutes` | 60 | Requested walltime per job |
 | `max_gpus` | 0 | Sum of requested GPUs across active tickets |
 | `max_active` | 1 | Queued, running and unresolved tickets combined |
@@ -159,9 +160,9 @@ Only an explicit `[slurm]` table enables job submissions. `--state` or `state` i
 | `job_network` | `"none"` | Network mode for all workers |
 | `allowed_argv` | Unset | Optional exact list of command arguments starting with an absolute guest executable. When set, scripts, substitutions and extra arguments are rejected. |
 
-`hpcbox submit` accepts `--nodes`, `--cpus`, `--mem-mb`, `--minutes`, `--gpus` and either `--script FILE` or `-- COMMAND ARGS...`. Defaults are 1 node, 1 CPU, 1024 MiB, 10 minutes and 0 GPUs. Set explicit resource values for each workload. Scripts must be nonempty UTF-8 Bash files of at most 128 KiB. The entire request must fit in 256 KiB. The client reads the file inside the sandbox. The trusted host never opens a guest-provided script path. Relative paths inside scripts start at the workspace.
+`hpcbox submit` accepts `--nodes`, `--cpus`, `--mem-mb`, `--minutes`, `--gpus` and either `--script FILE` or `-- COMMAND ARGS...`. Defaults are 1 node, 1 CPU, `mem_per_cpu_mb` for each CPU, 10 minutes and 0 GPUs. Set explicit resource values for each workload. For a script, the client in the sandbox first looks for missing values in its `#SBATCH` lines, up to the first command. It reads `--cpus-per-task`, `--ntasks`, `--ntasks-per-node`, `--mem`, `--time`, `--gpus`, `--gpus-per-node` and `--gres=gpu:N`. The reply gives the `resources` used and lists every other option under `ignored_sbatch_options`. Scripts with `--array` or `--dependency` are refused, because one independent job would do something else. Scripts must be nonempty UTF-8 Bash files of at most 128 KiB. The entire request must fit in 256 KiB. The client reads the file inside the sandbox. The trusted host never opens a guest-provided script path. Relative paths inside scripts start at the workspace.
 
-Each submission is one [Slurm batch job](https://slurm.schedmd.com/sbatch.html) with `--export=NIL` and `--no-requeue`. hpcbox constructs a minimal launcher with a fixed worker path under protected storage. It passes argv as data, or runs the captured script via Bash inside the worker. Slurm receives no guest `#SBATCH` directives. Placement, CPU and memory limits, walltime, output paths and job identity belong to the broker. Arrays, arbitrary scheduler flags, interactive allocations and guest-controlled steps are outside this interface.
+Each submission is one [Slurm batch job](https://slurm.schedmd.com/sbatch.html) with `--export=NIL` and `--no-requeue`. hpcbox constructs a minimal launcher with a fixed worker path under protected storage. It passes argv as data, or runs the captured script via Bash inside the worker. Slurm receives no guest `#SBATCH` directives, and the broker checks sizes taken from them like any other request. Placement, CPU and memory limits, walltime, output paths and job identity belong to the broker. Arrays, arbitrary scheduler flags, interactive allocations and guest-controlled steps are outside this interface.
 
 ### Multi-node jobs
 

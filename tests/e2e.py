@@ -485,7 +485,9 @@ echo "job $SLURM_JOB_ID"
             "--env",
             "EXPORTED",
         )
-        self.assertEqual(json.loads(out.stdout)["ticket"], 1)
+        reply = json.loads(out.stdout)
+        self.assertEqual(reply["ticket"], 1)
+        self.assertEqual(reply["ignored_sbatch_options"], ["--nodes=98", "--partition=other"])
         info = self.manage("status", "1")["job"]
         self.assertEqual(info["state"], "COMPLETED", self.manage("logs", "1", "--stderr"))
         self.assertEqual(self.manage("logs", "1")["text"], "job 7001\n")
@@ -500,6 +502,46 @@ echo "job $SLURM_JOB_ID"
         self.assertNotIn("other", " ".join(call))
         self.session("hpcbox submit -- sh -c 'printf \"%s\" \"$1\"' sh 'arg with spaces; *'", *opts)
         self.assertEqual(self.manage("logs", "2")["text"], "arg with spaces; *")
+
+    def test_sizes_from_script(self):
+        opts = self.scheduler("hold", max_gpus=1, max_cpus=16, max_mem_mb=65536, max_minutes=480)
+        header = "#!/bin/bash\n#SBATCH --cpus-per-task=16 --mem=64G\n#SBATCH --time=08:00:00\n"
+        script = self.work / "job.sh"
+        script.write_text(header + "#SBATCH --gres=gpu:1\n#SBATCH --output=log\ntrue\n")
+        reply = json.loads(self.session("hpcbox submit --script job.sh", *opts).stdout)
+        self.assertEqual(
+            reply["resources"], dict(nodes=1, cpus=16, mem_mb=65536, minutes=480, gpus=1)
+        )
+        self.assertEqual(reply["ignored_sbatch_options"], ["--output=log"])
+        call = json.loads((self.bin / "calls").read_text().splitlines()[0])
+        for opt in ("--cpus-per-task=16", "--mem=65536M", "--time=480", "--gres=gpu:1"):
+            self.assertIn(opt, call)
+        self.manage("cancel", "1")
+        # The policy judges a script's sizes like any others, and a refusal costs no ticket.
+        script.write_text(header.replace("64G", "65G") + "true\n")
+        err = self.session("hpcbox submit --script job.sh", *opts, code=125).stderr
+        self.assertIn("memory request exceeds policy", err)
+        script.write_text(header + "#SBATCH --array=0-3\ntrue\n")
+        err = self.session("hpcbox submit --script job.sh", *opts, code=125).stderr
+        self.assertIn("asks for --array=0-3", err)
+        self.assertEqual(len(self.manage("jobs")["jobs"]), 1)
+
+    def test_memory_follows_the_cpus(self):
+        opts = self.scheduler(
+            "hold", max_active=3, max_nodes=3, max_cpus=16, max_mem_mb=50000, mem_per_cpu_mb=4000
+        )
+        (self.work / "job.sh").write_text("#SBATCH --cpus-per-task=8\ntrue\n")
+        out = self.session(
+            """
+hpcbox submit --script job.sh
+hpcbox submit --cpus 16 -- true
+hpcbox submit --nodes 3 --cpus 15 -- true
+""",
+            *opts,
+        ).stdout
+        memory = [json.loads(line)["resources"]["mem_mb"] for line in out.splitlines()]
+        # The policy's maximum caps the share, and every node gets the same.
+        self.assertEqual(memory, [32000, 50000, 49998])
 
     def test_distributed_step(self):
         opts = self.scheduler("execute", max_nodes=2)

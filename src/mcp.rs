@@ -1,6 +1,6 @@
 //! Stdio MCP endpoint inside the credential-free workspace sandbox.
 //! Shell commands stay here. Slurm operations use the scoped broker only.
-use crate::slurm::{self, Payload, Request};
+use crate::slurm::{self, Payload, Request, Sizes};
 use anyhow::{bail, ensure, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -130,6 +130,8 @@ fn slurm_tool() -> Value {
         "description": concat!(
             "Manage this sandbox's Slurm jobs. jobs lists tickets. submit takes exactly one ",
             "of argv or script and optional job totals (nodes, cpus, mem_mb, minutes, gpus). ",
+            "Sizes in a script's #SBATCH lines apply unless given here. Its other #SBATCH ",
+            "lines have no effect and are listed in the reply. Read job output with logs. ",
             "Check jobs before retrying a submission, unless Slurm refused it. ",
             "status, wait, logs and cancel require ",
             "the returned local ticket, not the Slurm ID. wait polls until accounting confirms ",
@@ -146,10 +148,14 @@ fn slurm_tool() -> Value {
                 "script":{"type":"string","minLength":1,
                           "description":"Inline Bash source for the worker, up to 128 KiB."},
                 "nodes":{"type":"integer","minimum":1,"maximum":1024,"default":1},
-                "cpus":{"type":"integer","minimum":1,"default":1},
-                "mem_mb":{"type":"integer","minimum":1,"default":1024},
-                "minutes":{"type":"integer","minimum":1,"default":10},
-                "gpus":{"type":"integer","minimum":0,"default":0},
+                "cpus":{"type":"integer","minimum":1,
+                        "description":"Unset: from the script's #SBATCH lines, else 1."},
+                "mem_mb":{"type":"integer","minimum":1,
+                          "description":"MiB for the whole job. Unset: from the script, else a share per CPU."},
+                "minutes":{"type":"integer","minimum":1,
+                           "description":"Unset: from the script, else 10."},
+                "gpus":{"type":"integer","minimum":0,
+                        "description":"Unset: from the script, else 0."},
                 "timeout":{"type":"integer","minimum":0,"maximum":300,"default":120,
                            "description":"wait only, seconds before returning the latest status."},
                 "interval":{"type":"integer","minimum":3,"maximum":60,"default":8,
@@ -226,12 +232,14 @@ fn execute(action: Action, mut broker: impl FnMut(Request) -> Result<Value>) -> 
                 _ => bail!("submit requires exactly one of argv or inline script"),
             };
             // The broker performs the same admission and payload checks as for CLI requests.
-            let resources = serde_json::from_value(json!({
-                "nodes": nodes.unwrap_or(1), "cpus": cpus.unwrap_or(1),
-                "mem_mb": mem_mb.unwrap_or(1024), "minutes": minutes.unwrap_or(10),
-                "gpus": gpus.unwrap_or(0)
-            }))?;
-            Request::Submit { resources, payload }
+            let sizes = Sizes {
+                nodes,
+                cpus,
+                mem_mb,
+                minutes,
+                gpus,
+            };
+            return slurm::submit(&sizes, payload, broker);
         }
         Action::Wait {
             ticket,
@@ -405,6 +413,16 @@ not json
     }
 
     #[test]
+    fn no_default_that_would_override_a_script() {
+        let tool = slurm_tool();
+        let sizes = &tool["inputSchema"]["properties"];
+        for name in ["cpus", "mem_mb", "minutes", "gpus"] {
+            assert!(sizes[name]["default"].is_null(), "{name}");
+            assert!(sizes[name]["description"].is_string(), "{name}");
+        }
+    }
+
+    #[test]
     fn broker_is_optional() {
         let list = json!({"jsonrpc":"2.0","method":"tools/list","id":"list"});
         let reply = dispatch(list, false).unwrap();
@@ -453,7 +471,19 @@ not json
         let action = serde_json::from_value(json!({"action":"submit","script":"echo ok"})).unwrap();
         let request = execute(action, |r| Ok(serde_json::to_value(r)?)).unwrap();
         assert_eq!(request["payload"]["script"], "echo ok");
-        assert_eq!(request["resources"]["mem_mb"], 1024);
+        assert_eq!(request["resources"]["mem_mb"], 0);
+        let script = "#SBATCH --mem=2G --partition=other\ntrue";
+        let action = json!({"action":"submit","script":script,"cpus":3});
+        let reply = execute(serde_json::from_value(action).unwrap(), |r| {
+            Ok(serde_json::to_value(r)?)
+        })
+        .unwrap();
+        assert_eq!(reply["resources"]["mem_mb"], 2048);
+        assert_eq!(reply["resources"]["cpus"], 3);
+        assert_eq!(
+            reply["ignored_sbatch_options"],
+            json!(["--partition=other"])
+        );
         let both = json!({"action":"submit","script":"exit","argv":["true"]});
         assert!(execute(serde_json::from_value(both).unwrap(), |_| unreachable!()).is_err());
     }

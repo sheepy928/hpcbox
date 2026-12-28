@@ -10,6 +10,8 @@ gpu_partition = "a100"
 max_nodes = 1
 max_cpus = 8
 max_mem_mb = 32768
+# For jobs that name no memory. This is the default of Slurm on Skipjack.
+mem_per_cpu_mb = 4000
 max_minutes = 120
 max_gpus = 1
 max_active = 2
