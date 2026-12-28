@@ -257,6 +257,52 @@ with socket.socket() as server:
                 process.kill()
                 process.wait(timeout=5)
 
+    def test_tmp_is_on_disk_and_removed(self):
+        # A tmpfs would be a device of its own. The leftovers are read-only directories
+        # and a process that is still writing when the session ends.
+        mode = self.work.stat().st_mode
+        out = self.session(
+            r"""
+mkdir -p /tmp/closed/deep "$HOME/closed"
+touch /tmp/closed/deep/file "$HOME/closed/file"
+ln -s "$HOST_WORK" /tmp/closed/link
+chmod 555 /tmp/closed/deep "$HOME/closed"
+chmod 0 /tmp/closed
+setsid sh -c 'i=0; while :; do i=$((i+1)); : > /tmp/file$i; done' > /dev/null 2>&1 &
+stat -c %d /tmp
+awk '$5 == "/tmp" || $5 == "/home/box" {print $4}' /proc/self/mountinfo
+""",
+            "--set",
+            f"HOST_WORK={self.work}",
+        ).stdout.split()
+        self.assertEqual(int(out[0]), os.stat("/tmp").st_dev)
+        self.assertEqual(len(out), 3)
+        for source in out[1:]:
+            name = next(part for part in Path(source).parts if part.startswith("hpcbox-"))
+            self.assertFalse((Path("/tmp") / name).exists(), source)
+        self.assertEqual(self.work.stat().st_mode, mode, "cleanup followed a link")
+
+    def test_deep_leftovers_are_removed(self):
+        # With recursion, every level would take stack space and an open file.
+        out = self.session(
+            r"""
+awk '$5 == "/tmp" {print $4}' /proc/self/mountinfo
+python3 - <<'PY'
+import os
+os.chdir("/tmp")
+for _ in range(60000):
+    os.mkdir("hpcbox-0")
+    os.chdir("hpcbox-0")
+open("file", "w").close()
+PY
+exit 3
+""",
+            code=3,
+        )
+        self.assertEqual(out.stderr, "")
+        name = next(p for p in Path(out.stdout.strip()).parts if p.startswith("hpcbox-"))
+        self.assertFalse((Path("/tmp") / name).exists())
+
     def test_state_lock(self):
         # A mistyped directory stays untouched.
         foreign = self.root / "foreign"

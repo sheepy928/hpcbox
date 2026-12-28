@@ -30,7 +30,7 @@ pub const SCRIPT: &str = "/box/payload.sh";
 
 /// Host-created sockets in a temporary directory. Each session gets fresh endpoints.
 pub struct Sockets {
-    pub dir: tempfile::TempDir,
+    pub dir: state::Temporary,
     pub ports: Vec<u16>,
     pub slurm: bool,
     pub mcp: bool,
@@ -106,6 +106,9 @@ fn nvidia(cmd: &mut Command, expected: u32) -> Result<()> {
 }
 
 fn system(cmd: &mut Command, scratch: &Path, network: Network) -> Result<()> {
+    // On disk. A tmpfs would use up the memory of the surrounding Slurm job.
+    let tmp = scratch.join("tmp");
+    fs::create_dir(&tmp)?;
     cmd.env_clear()
         .env("HOME", "/home/box")
         .env("USER", "box")
@@ -132,8 +135,6 @@ fn system(cmd: &mut Command, scratch: &Path, network: Network) -> Result<()> {
             "/dev",
             "--proc",
             "/proc",
-            "--tmpfs",
-            "/tmp",
             "--dir",
             "/run/hpcbox",
             "--dir",
@@ -144,7 +145,10 @@ fn system(cmd: &mut Command, scratch: &Path, network: Network) -> Result<()> {
             "--symlink",
             "../run",
             "/var/run",
-        ]);
+            "--bind",
+        ])
+        .arg(tmp)
+        .arg("/tmp");
     for p in ["/bin", "/sbin", "/lib", "/lib64", "/lib32"] {
         if let Ok(target) = fs::read_link(p) {
             cmd.arg("--symlink").arg(target).arg(p);
@@ -283,7 +287,7 @@ impl Sandbox<'_> {
 
 pub struct Running {
     pub child: Child,
-    _scratch: tempfile::TempDir,
+    _scratch: state::Temporary,
 }
 
 impl Drop for Running {

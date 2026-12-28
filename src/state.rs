@@ -12,9 +12,10 @@ use std::{
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
-    process,
+    process, thread,
+    time::Duration,
 };
-use tempfile::{Builder, NamedTempFile, TempDir};
+use tempfile::{Builder, NamedTempFile};
 
 const MARKER: &str = "hpcbox-state-v1";
 const LOCK: &str = "lock";
@@ -43,12 +44,103 @@ pub fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn temporary() -> Result<TempDir> {
-    let dir = Builder::new()
+/// A private directory on the node's own disk. Dropping it also removes
+/// whatever a guest left in it.
+pub struct Temporary {
+    path: PathBuf,
+    dir: File,
+}
+
+pub fn temporary() -> Result<Temporary> {
+    let new = Builder::new()
         .prefix("hpcbox-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")?;
-    Ok(dir)
+    let dir = File::open(new.path())?;
+    // systemd-tmpfiles removes old files from /tmp, but not from a locked directory.
+    let _ = lock_file(&dir, false);
+    Ok(Temporary {
+        path: new.keep(),
+        dir,
+    })
+}
+
+impl Temporary {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        // A guest's last processes can keep writing for a moment after Bubblewrap ends.
+        for _ in 0..20 {
+            let _ = empty(&self.dir);
+            let _ = fs::remove_dir(&self.path);
+            if !self.path.exists() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = writeln!(
+            io::stderr(),
+            "hpcbox: cannot remove {}",
+            self.path.display()
+        );
+    }
+}
+
+/// Remove everything that can be removed from a directory.
+fn empty(top: &File) -> io::Result<()> {
+    let top = writable(top)?;
+    let (mut moved, mut progress) = (0, true);
+    while progress {
+        progress = false;
+        for entry in fs::read_dir(&top)? {
+            progress |= remove(&entry?.path(), &top, &mut moved).is_ok();
+        }
+    }
+    Ok(())
+}
+
+/// Remove a file or directory, but move nested directories up to `top` for later.
+/// A guest chose the depth, so recursion could exhaust the stack or open files.
+/// Go through open directories: a guest process that is still ending could swap a
+/// name for a link to one of the user's directories.
+fn remove(path: &Path, top: &Path, moved: &mut u64) -> io::Result<()> {
+    if fs::remove_file(path).is_ok() {
+        return Ok(());
+    }
+    let dir = open_dir(path)?;
+    for child in fs::read_dir(writable(&dir)?)? {
+        let child = child?.path();
+        if fs::remove_file(&child).is_ok() || fs::remove_dir(&child).is_ok() {
+            continue;
+        }
+        // Moving a directory takes write access to it.
+        writable(&open_dir(&child)?)?;
+        let mut free = top.join(format!("hpcbox-{moved}"));
+        while free.symlink_metadata().is_ok() {
+            *moved += 1;
+            free = top.join(format!("hpcbox-{moved}"));
+        }
+        fs::rename(child, free)?;
+    }
+    fs::remove_dir(path)
+}
+
+fn open_dir(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// Give the user access to an open directory and return a path that stays with it.
+fn writable(dir: &File) -> io::Result<PathBuf> {
+    let path = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    Ok(path)
 }
 
 /// Take a lock without waiting. It lasts until the file is closed.
@@ -110,21 +202,22 @@ pub fn lock_dir(dir: &Path, name: &str, exclusive: bool) -> io::Result<Vec<File>
 pub struct State {
     pub root: PathBuf,
     _lock: Vec<File>,
-    _temporary: Option<TempDir>,
+    _temporary: Option<Temporary>,
 }
 
 impl State {
     pub fn open(path: Option<&Path>, create: bool) -> Result<Self> {
-        let tmp = if path.is_none() {
-            Some(temporary()?)
-        } else {
-            None
+        let (p, tmp) = match path {
+            Some(path) => (path.to_path_buf(), None),
+            None => {
+                let tmp = temporary()?;
+                (tmp.path().join("state"), Some(tmp))
+            }
         };
-        let p = path.unwrap_or_else(|| tmp.as_ref().unwrap().path());
         if !create {
             ensure!(p.is_dir(), "no existing sandbox state at {}", p.display());
         }
-        private_dir(p)?;
+        private_dir(&p)?;
         let root = p.canonicalize()?;
         let marker = root.join(MARKER);
         let is_new = || -> Result<bool> {
@@ -191,4 +284,16 @@ pub fn store_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     tmp.persist(path)?;
     File::open(dir)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temporary_directories_stay_locked() {
+        let tmp = temporary().unwrap();
+        let other = File::open(tmp.path()).unwrap();
+        assert_eq!(lock_file(&other, true).unwrap_err().kind(), WouldBlock);
+    }
 }

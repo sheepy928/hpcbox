@@ -397,7 +397,7 @@ pub struct Login {
     controller_home: PathBuf,
     staged_path: PathBuf,
     _lock: Vec<File>,
-    private: tempfile::TempDir,
+    private: state::Temporary,
     baseline: Value,
     staged: Value,
     last: Instant,

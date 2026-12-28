@@ -21,6 +21,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::Command,
+    thread,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -375,11 +376,14 @@ pub fn run(mut args: Args, state: Option<PathBuf>) -> Result<i32> {
     let listener = UnixListener::bind(sockets.dir.path().join("mcp.sock"))?;
     listener.set_nonblocking(true)?;
     let mut worker: Option<Running> = None;
+    let mut cleanups = vec![];
     let result = controller.execute_with(&cmd, || {
         login.sync(false)?;
         if let Some(child) = worker.as_mut() {
             if child.child.try_wait()?.is_some() {
-                worker = None;
+                // Its files can take a while. Keep watching the login and signals.
+                let ended = worker.take();
+                cleanups.push(thread::spawn(|| drop(ended)));
             }
         }
         match listener.accept() {
@@ -401,15 +405,20 @@ pub fn run(mut args: Args, state: Option<PathBuf>) -> Result<i32> {
         }
         Ok(())
     });
+    // Save the login first here as well.
+    let saved = login.sync(true);
     drop(worker);
-    login.sync(true)?;
+    for cleanup in cleanups {
+        let _ = cleanup.join();
+    }
+    saved?;
     result
 }
 
 pub fn connect() -> Result<()> {
     let mut socket = UnixStream::connect("/run/hpcbox/mcp.sock")?;
     let mut send = socket.try_clone()?;
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let _ = relay(&mut io::stdin().lock(), &mut send);
         let _ = send.shutdown(Shutdown::Write);
     });
