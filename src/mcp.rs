@@ -130,7 +130,8 @@ fn slurm_tool() -> Value {
         "description": concat!(
             "Manage this sandbox's Slurm jobs. jobs lists tickets. submit takes exactly one ",
             "of argv or script and optional job totals (nodes, cpus, mem_mb, minutes, gpus). ",
-            "Check jobs before retrying a submission. status, wait, logs and cancel require ",
+            "Check jobs before retrying a submission, unless Slurm refused it. ",
+            "status, wait, logs and cancel require ",
             "the returned local ticket, not the Slurm ID. wait polls until accounting confirms ",
             "completion or timed_out is true. On timeout keep monitoring the same ticket. ",
             "Check job.state and job.exit_code. logs returns a bounded tail of stdout or stderr."

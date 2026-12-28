@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 
@@ -12,6 +13,21 @@ args = sys.argv[1:]
 db = here / "queue.json"
 jobs = json.loads(db.read_text()) if db.exists() else {}
 mode = (here / "mode").read_text() if (here / "mode").exists() else "execute"
+
+
+# A site filter ends sbatch before it contacts Slurm, with a text of its own.
+FAILED = "sbatch: error: Batch job submission failed: "
+ERRORS = {
+    "reject": FAILED + "Invalid qos specification",
+    "reject-outage": FAILED + "Invalid qos specification",
+    # Slurm records a job like this one and ends it at once. squeue -t all shows it for a while.
+    "recorded": FAILED + "Requested node configuration is not available",
+    "contradict": FAILED + "Requested node configuration is not available",
+    # The job was accepted and has already ended when a hook of the site breaks sbatch.
+    "hook": "[SITE] hook failed",
+    "filter": "[SITE] Account 'other' is not available for user 'private-user'.",
+    "unclear": FAILED + "Socket timed out on send/recv operation",
+}
 
 
 def flag(key):
@@ -25,8 +41,23 @@ with (here / "calls").open("a") as f:
     f.write(json.dumps([cmd] + args) + "\n")
 
 if cmd == "sbatch":
-    if mode == "reject":
+    if mode == "silent":
         sys.exit(1)
+    if mode == "signal":
+        os.kill(os.getpid(), signal.SIGKILL)
+    # A site's own lines need not be UTF-8, and can be more than a pipe holds.
+    sys.stderr.buffer.write(b"[SITE] refus\xe9\n" * (10000 if mode == "reject" else 1))
+    sys.stderr.flush()
+    if mode in ("killed", "disconnected"):
+        # A shell reports a killed sbatch as 128 + signal, and ssh a lost connection as 255.
+        sys.exit(128 + 9 if mode == "killed" else 255)
+    if mode == "rewritten":
+        # A site's wrapper adds a hint, but not with >&2.
+        print(ERRORS["unclear"], file=sys.stderr, flush=True)
+        Path("/dev/stderr").write_text("[SITE] See the documentation.\n")
+        sys.exit(1)
+    if mode in ERRORS and mode not in ("recorded", "contradict", "hook"):
+        sys.exit(ERRORS[mode])
     assert flag("export") == "NIL" and flag("nodes") == flag("ntasks")
     if flag("nodes") != "1":
         assert flag("ntasks-per-node") == "1"
@@ -57,7 +88,13 @@ if cmd == "sbatch":
             elapsed=13,
             code=str(proc.returncode) + ":0",
         )
+    if mode == "recorded":
+        job.update(state="FAILED", code="1:0", recent=True)
+    if mode == "hook":
+        job.update(state="COMPLETED", elapsed=9, recent=True)
     db.write_text(json.dumps(jobs))
+    if mode in ERRORS:
+        sys.exit(ERRORS[mode])
     print("lost-response" if mode == "lost" else job_id + ";fake")
 elif cmd == "srun":
     assert flag("export") == "ALL" and flag("kill-on-bad-exit") == "1"
@@ -81,10 +118,14 @@ elif cmd == "srun":
         processes.append(subprocess.Popen(args[-4:], env=env))
     sys.exit(max(p.wait(timeout=8) for p in processes))
 elif cmd == "squeue":
-    if mode == "outage":
+    if mode in ("outage", "reject-outage"):
         sys.exit(1)
+    if (here / "cluster").exists():
+        print("CLUSTER: test")
+    print("JOBID|NAME|STATE")
     for n, job in jobs.items():
-        if job["name"] in flag("name").split(",") and job["state"] in ("RUNNING", "PENDING"):
+        shown = job["state"] in ("RUNNING", "PENDING") or job.get("recent")
+        if job["name"] in flag("name").split(",") and shown:
             print("|".join([n, job["name"], job["state"]]))
 elif cmd == "sacct":
     if mode == "accounting-down":

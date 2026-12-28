@@ -644,8 +644,71 @@ wait
         self.session("hpcbox submit --gpus 1 --minutes 9 -- true", *opts)
         self.assertEqual(self.manage("jobs")["gpu_seconds_used_or_reserved"], 665)
 
+    def test_refused_job_frees_its_slot(self):
+        opts = self.scheduler("reject", max_gpus=1, gpu_minutes=10)
+        # A wrapper around squeue may name a cluster.
+        (self.bin / "cluster").touch()
+        submit = "hpcbox submit --gpus 1 -- true"
+        reasons = "Invalid qos specification", "Requested node configuration is not available"
+        refused = self.session(submit, *opts, code=125).stderr
+        self.assertIn("ticket 1: Slurm did not accept this job: " + reasons[0], refused)
+        (self.bin / "mode").write_text("recorded")
+        refused = self.session(submit, *opts, code=125).stderr
+        self.assertIn("ticket 2: Slurm did not accept this job: " + reasons[1], refused)
+        # A site's own message can name users and accounts. Only the host sees it.
+        (self.bin / "mode").write_text("filter")
+        refused = self.session(submit + " 2> seen", *opts, code=125)
+        self.assertIn("private-user", refused.stderr)
+        seen = (self.work / "seen").read_text()
+        self.assertIn("ticket 3: Slurm did not accept this job", seen)
+        self.assertNotIn("private-user", seen)
+        (self.bin / "mode").write_text("hold")
+        self.session(submit, *opts)
+        data = self.manage("jobs")
+        self.assertEqual([j["slurm_id"] for j in data["jobs"]], [None, 7001, None, 7002])
+        self.assertEqual([j["state"] for j in data["jobs"][:3]], ["REJECTED"] * 3)
+        self.assertEqual(tuple(j["reason"] for j in data["jobs"][:2]), reasons)
+        self.assertEqual(data["gpu_seconds_used_or_reserved"], 600)
+        self.invoke("--state", self.state, "wait", "1", code=1)
+        self.assertNotIn("private-user", (self.state / "slurm.json").read_text())
+
+    def test_unstartable_sbatch_frees_its_slot(self):
+        opts = self.scheduler("hold")
+        (self.bin / "sbatch").chmod(0o600)
+        err = self.session("hpcbox submit -- true", *opts, code=125).stderr
+        self.assertIn("ticket 1: Slurm did not accept this job: sbatch could not be started", err)
+        (self.bin / "sbatch").chmod(0o700)
+        self.session("hpcbox submit -- true", *opts)
+
+    def test_doubtful_refusal_keeps_its_slot(self):
+        # The answer was lost, overwritten or never printed, sbatch or its connection was
+        # cut off, the queue cannot be read, or it has the job after all.
+        lost = ["unclear", "rewritten", "silent", "signal", "killed", "disconnected"]
+        for mode in lost + ["reject-outage", "contradict"]:
+            with self.subTest(mode=mode):
+                self.state = self.root / ("state-" + mode)
+                opts = self.scheduler(mode, max_gpus=1)
+                err = self.session("hpcbox submit --gpus 1 -- true", *opts, code=125).stderr
+                self.assertIn("submission unconfirmed, reservation retained", err)
+                (self.bin / "mode").write_text("hold")
+                again = self.session("hpcbox submit -- true", *opts, code=125).stderr
+                self.assertIn("active job limit", again)
+                data = self.manage("jobs")
+                self.assertEqual(data["gpu_seconds_used_or_reserved"], 600)
+                found = data["jobs"][0]["slurm_id"]
+                self.assertEqual(found, 7001 if mode == "contradict" else None)
+
+    def test_job_that_ran_is_never_refused(self):
+        opts = self.scheduler("hook", max_gpus=1)
+        err = self.session("hpcbox submit --gpus 1 -- true", *opts, code=125).stderr
+        self.assertIn("submission unconfirmed", err)
+        (self.bin / "mode").write_text("hold")
+        data = self.manage("jobs")
+        self.assertEqual(data["jobs"][0]["state"], "COMPLETED")
+        self.assertEqual(data["gpu_seconds_used_or_reserved"], 9)
+
     def test_confirm_rejection(self):
-        opts = self.scheduler("reject", max_gpus=1, max_jobs=2)
+        opts = self.scheduler("unclear", max_gpus=1, max_jobs=2)
         self.session("hpcbox submit --gpus 1 -- true", *opts, code=125)
         self.session("hpcbox confirm-rejection 1 --verified-no-job", *opts, code=125)
         self.assertEqual(self.manage("jobs")["gpu_seconds_used_or_reserved"], 600)

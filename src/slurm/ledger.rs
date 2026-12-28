@@ -1,10 +1,10 @@
-use super::{Payload, Request, Resources, Slurm};
+use super::{scheduler::Submission, Payload, Request, Resources, Slurm};
 use crate::{
     config::{Limits, View},
     sandbox::{Sandbox, Sockets, SCRIPT},
     state::{private_dir, read_json, store_json, temporary},
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -28,6 +28,9 @@ struct Ticket {
     exit_code: Option<String>,
     elapsed_secs: Option<u64>,
     cancel_requested: bool,
+    /// Why Slurm refused the job. Only set on a REJECTED ticket.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 fn terminal(state: &str) -> bool {
@@ -403,17 +406,43 @@ impl Broker {
                     exit_code: None,
                     elapsed_secs: None,
                     cancel_requested: false,
+                    reason: None,
                 });
                 // Reserve first. A crash, transport error or malformed response must
                 // never cause an automatic duplicate submission or a free refund.
                 store_json(&path, &book)?;
-                let id=book.policy.submit(&dir,&name,&resources)
-                    .with_context(||format!("ticket {n}: submission unconfirmed, reservation retained; check jobs before retrying"))?;
+                let unconfirmed = || {
+                    format!("ticket {n}: submission unconfirmed, reservation retained; check jobs before retrying")
+                };
+                let outcome = book
+                    .policy
+                    .submit(&dir, &name, &resources)
+                    .with_context(unconfirmed)?;
+                let (reason, by_slurm) = match outcome {
+                    Submission::Accepted(id) => {
+                        let ticket = book.tickets.last_mut().unwrap();
+                        ticket.slurm_id = Some(id);
+                        ticket.state = "SUBMITTED".into();
+                        store_json(&path, &book)?;
+                        return Ok(json!({"ticket":n,"slurm_id":id,"name":name}));
+                    }
+                    Submission::Refused { reason, by_slurm } => (reason, by_slurm),
+                };
+                // Free the ticket only if the queue agrees. Any other job of this name
+                // was accepted after all, even if it has already ended.
+                let rows = book
+                    .policy
+                    .queue(&self.dir, std::slice::from_ref(&name))
+                    .ok()
+                    .filter(|rows| rows.iter().all(|row| by_slurm && row.state == "FAILED"))
+                    .with_context(unconfirmed)?;
                 let ticket = book.tickets.last_mut().unwrap();
-                ticket.slurm_id = Some(id);
-                ticket.state = "SUBMITTED".into();
+                ticket.slurm_id = rows.first().map(|row| row.id);
+                ticket.state = "REJECTED".into();
+                ticket.elapsed_secs = Some(0);
+                ticket.reason = Some(reason.clone());
                 store_json(&path, &book)?;
-                Ok(json!({"ticket":n,"slurm_id":id,"name":name}))
+                bail!("ticket {n}: Slurm did not accept this job: {reason}. Nothing was queued and the ticket no longer counts as active.")
             }
             Request::Logs { .. } => unreachable!(),
         }
