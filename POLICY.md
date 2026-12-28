@@ -19,6 +19,10 @@ Trusted controller on a compute node
 
 The controller creates the broker socket outside the guest tree and mounts that socket file into the agent. Socket possession plus matching peer UID supplies run-specific authority. A session never receives a reusable scheduler token. Each worker creates its own sandbox. It receives no agent home, broker socket or agent proxy. Nested submission is deliberately unsupported.
 
+## Host updates
+
+Only an explicit `hpcbox update` invocation on the host downloads a replacement. Use a trusted `gh` executable and a trusted installation directory. The updater trusts the private `sheepy928/hpcbox` repository, its release workflow and GitHub's authenticated [release asset metadata](https://docs.github.com/en/rest/releases/assets). The SHA-256 check detects damaged or mismatched downloads. A compromised publisher could replace both the binary and its digest. The updater never asks for a Codex or Claude login. It probes the verified executable with `--version` and an empty environment before renaming it over the running copy. An interrupted download or failed validation leaves the old binary in place.
+
 ## Filesystem and process model
 
 - hpcbox requires Bubblewrap at `/usr/bin/bwrap`. It requests user, PID, IPC and UTS namespaces, starts a new terminal session, drops capabilities and uses `--die-with-parent`. Default networking is a fresh namespace. Non-stdio inherited descriptors are marked close-on-exec. Stdin, stdout and stderr are shared intentionally.

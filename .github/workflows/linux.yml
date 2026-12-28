@@ -1,0 +1,93 @@
+name: Linux
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and build Linux x86-64
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+    env:
+      RUSTUP_TOOLCHAIN: 1.84.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+      - name: Check formatting, lint and test
+        run: make check
+      - name: Build and verify Linux assets
+        id: package
+        shell: bash
+        run: |
+          make bundle
+          cd dist
+          sha256sum -c hpcbox-linux-x86_64{,.tar.gz}.sha256
+          tar -xOf hpcbox-linux-x86_64.tar.gz hpcbox/bin/hpcbox | cmp - hpcbox-linux-x86_64
+          version=$(./hpcbox-linux-x86_64 --version)
+          [[ "$version" =~ ^hpcbox\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+          echo "tag=v${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          # Skipjack uses glibc 2.34. Fail before shipping a newer requirement.
+          glibc=$(readelf --version-info hpcbox-linux-x86_64 | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "Newest required symbol version is $glibc"
+          printf '%s\n' "$glibc" GLIBC_2.34 | sort -VC
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x86_64
+          path: |
+            dist/hpcbox-linux-x86_64
+            dist/hpcbox-linux-x86_64.sha256
+            dist/hpcbox-linux-x86_64.tar.gz
+            dist/hpcbox-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish a new stable version
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: linux-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x86_64
+          path: dist
+      - name: Release only a higher version from the current main commit
+        shell: bash
+        working-directory: dist
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping publication."
+            exit 0
+          fi
+          latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
+          if [[ -n "$latest" ]] && ! printf '%s\n' "$latest" "$TAG" | sort -VCu; then
+            echo "Already published $latest. Skipping $TAG."
+            exit 0
+          fi
+          sha256sum -c hpcbox-linux-x86_64{,.tar.gz}.sha256
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest \
+            --title "hpcbox $TAG" \
+            --notes "Linux x86-64 for glibc 2.34 or later. Use \`hpcbox update\` on the host or download the archive for a new installation." \
+            hpcbox-linux-x86_64{,.sha256,.tar.gz,.tar.gz.sha256}

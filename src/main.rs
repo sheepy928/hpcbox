@@ -9,6 +9,7 @@ mod mcp;
 mod sandbox;
 mod slurm;
 mod state;
+mod update;
 
 use anyhow::{ensure, Context, Result};
 use clap::{Parser, Subcommand};
@@ -38,6 +39,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Check or update this host executable from the latest private Linux release.
+    Update(update::Args),
     /// Run an official subscription CLI with a clean profile and isolated workspace tools.
     Agent(agent::Args),
     /// Probe Bubblewrap and actual isolation with a temporary workspace.
@@ -227,6 +230,11 @@ touch /work/probe "$HOME/probe"
 fn execute() -> Result<i32> {
     let cli = Cli::parse();
     let request = match cli.action {
+        Action::Update(args) => {
+            ensure!(cli.state.is_none(), "update does not use --state");
+            update::run(args)?;
+            return Ok(0);
+        }
         Action::Agent(args) => return agent::run(args, cli.state),
         Action::Connect => {
             agent::connect()?;

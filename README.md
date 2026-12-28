@@ -4,11 +4,39 @@ A standalone Rust command for running coding agents and research workloads on Li
 
 Use one prepared directory per assignment. **The workspace is writable by default and changes go straight to the host.** Every file in it is visible, including hidden files, tokens and Git history. Keep the source benchmark, other runs, dashboard data, credentials and policies outside it.
 
+## Install or update on Linux
+
+Use the [latest private release](https://github.com/sheepy928/hpcbox/releases/latest) for Linux x86-64 with glibc 2.34 or newer. Run these commands on the host with GitHub CLI (`gh`) signed into an account that can read this repository. Neither installation nor updates require a Rust toolchain.
+
+For a first install or an upgrade from hpcbox 0.3.x, download the executable and verify its checksum in a fresh directory.
+
+```bash
+(
+  set -eu
+  cd "$(mktemp -d)"
+  gh release download --repo sheepy928/hpcbox \
+    --pattern hpcbox-linux-x86_64 --pattern hpcbox-linux-x86_64.sha256
+  sha256sum -c hpcbox-linux-x86_64.sha256
+  install -Dm755 hpcbox-linux-x86_64 "$HOME/.local/bin/hpcbox"
+  "$HOME/.local/bin/hpcbox" --version
+)
+```
+
+From 0.4.0 onward, run the copy you want to update. Use an absolute path when you have several installations.
+
+```bash
+hpcbox update --check   # show installed and latest stable versions
+hpcbox update           # install only a newer stable version
+hpcbox doctor           # verify the sandbox on this node
+```
+
+`hpcbox update` uses `gh` to read release metadata and fetch the matching binary from `sheepy928/hpcbox`. It checks the size, GitHub SHA-256 digest and reported version before replacing the executable atomically. `--force` permits reinstalling the same version. Downgrades are skipped. No background update checks run. The executable and directory must be owned by you and protected from shared writes. Keep your Git checkout, example policies and existing run state separate from the installation. They stay unchanged during updates.
+
 ## Try the binary
 
 From a Git checkout, run `make build` in the repository root first to create `bin/hpcbox`. See [Build, verify and move](#build-verify-and-move) for prerequisites. The release archive already includes the binary.
 
-On a compute node, start in the extracted `hpcbox/` directory or this project's directory. The supplied Linux x86-64 binary needs glibc 2.34 or later, libgcc, `/usr/bin/bwrap`, working user namespaces and Linux `close_range` with `CLOSE_RANGE_CLOEXEC`. No Docker daemon, root access or Rust installation is needed to run the binary.
+On a compute node, start in the extracted `hpcbox/` directory or this project's directory. For a standalone installation on your PATH, skip the first two lines. The supplied Linux x86-64 binary needs glibc 2.34 or later, libgcc, `/usr/bin/bwrap`, working user namespaces and Linux `close_range` with `CLOSE_RANGE_CLOEXEC`. No Docker daemon, root access or Rust installation is needed to run the binary.
 
 ```bash
 BOX_HOME="$PWD"
@@ -221,8 +249,10 @@ make check         # rustfmt, Clippy and unit/policy tests
 make integration   # real local bwrap, temporary files, simulated Slurm and model endpoints
 make agents        # optional installed CLIs reading a file with local mock models
 make startup       # optional installed Codex and Claude startup in an offline network namespace
-make bundle        # dist/hpcbox-linux-<arch>.tar.gz and a checksum
+make bundle        # standalone binary, archive and both SHA-256 files in dist/
 ```
+
+The [Linux workflow](https://github.com/sheepy928/hpcbox/actions/workflows/linux.yml) runs on pull requests to `main`, pushes to `main` and manual dispatches. It runs `make check`, builds and checks the binary and archive, then uploads them as workflow artifacts. To publish an update, increase the stable `X.Y.Z` version in `Cargo.toml`, run `cargo check` to refresh `Cargo.lock`, and commit both. A successful build of the current `main` publishes the higher version as a GitHub release with a `vX.Y.Z` tag. Rebuilding an existing version leaves its release unchanged.
 
 The integration tests use Python 3.9+, Bash and curl. `python3 -I tests/native.py bin/hpcbox` exercises subscription mode, simulated token rotation and conflict handling with stand-in clients. `make startup` requires both official executables and `unshare`. It checks for a Codex turn and Claude's tool registration before the expected offline inference failure or timeout. `python3 -I tests/agents.py bin/hpcbox codex` tests one API preset. These tests use synthetic credentials, temporary workspaces and local fixtures. No real job submission is needed. The test scripts are separate from the Rust runtime.
 

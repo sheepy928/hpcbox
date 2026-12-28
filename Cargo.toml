@@ -1,6 +1,6 @@
 [package]
 name = "hpcbox"
-version = "0.3.0"
+version = "0.4.0"
 description = "Per-run Linux sandboxes with optional scoped Slurm and model API access"
 edition = "2021"
 rust-version = "1.84"
@@ -10,6 +10,7 @@ publish = false
 anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }
 libc = "0.2"
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = "0.3"
