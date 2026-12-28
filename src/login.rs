@@ -12,10 +12,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawFd,
-    },
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -295,10 +292,16 @@ impl Source {
 
     pub fn stage(self, controller_home: &Path) -> Result<Login> {
         let dir = self.path.parent().unwrap();
-        // A directory lock stays valid across file replacement. It is independent
+        // A separate lock file stays valid when the login is replaced. It is independent
         // of native commit locks, which must not be held across a network request.
-        let lock = File::open(dir)?;
-        lock_file(&lock, self.refresh).context("login in use by another hpcbox controller")?;
+        let lock = state::lock_dir(dir, ".hpcbox.lock", self.refresh).map_err(|e| {
+            let text = if e.kind() == std::io::ErrorKind::WouldBlock {
+                "login in use by another hpcbox controller"
+            } else {
+                "cannot lock the login directory"
+            };
+            anyhow::Error::new(e).context(text)
+        })?;
         self.check_slot()?;
         let staged = self.project(&secure_read(&self.path)?)?;
         let private = state::temporary()?;
@@ -321,19 +324,6 @@ impl Source {
             pending: None,
         })
     }
-}
-
-fn lock_file(file: &File, exclusive: bool) -> Result<()> {
-    let kind = if exclusive {
-        libc::LOCK_EX
-    } else {
-        libc::LOCK_SH
-    };
-    // SAFETY: a valid fd remains owned for the lifetime of this lock.
-    if unsafe { libc::flock(file.as_raw_fd(), kind | libc::LOCK_NB) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(())
 }
 
 fn save(path: &Path, value: &Value) -> Result<()> {
@@ -376,7 +366,7 @@ impl Commit {
             m.is_file() && m.uid() == uid() && m.nlink() == 1,
             "invalid login lock"
         );
-        lock_file(&f, true)?;
+        state::lock_file(&f, true)?;
         self.files.push(f);
         Ok(())
     }
@@ -406,7 +396,7 @@ pub struct Login {
     source: Source,
     controller_home: PathBuf,
     staged_path: PathBuf,
-    _lock: File,
+    _lock: Vec<File>,
     private: tempfile::TempDir,
     baseline: Value,
     staged: Value,

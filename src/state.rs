@@ -1,17 +1,23 @@
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
-    fs::{self, File},
-    io::Write,
+    fs::{self, File, OpenOptions},
+    io::{
+        self,
+        ErrorKind::{NotFound, WouldBlock},
+        Write,
+    },
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    process,
 };
 use tempfile::{Builder, NamedTempFile, TempDir};
 
 const MARKER: &str = "hpcbox-state-v1";
+const LOCK: &str = "lock";
 
 pub fn uid() -> u32 {
     // SAFETY: these system calls have no arguments or error cases.
@@ -45,11 +51,65 @@ pub fn temporary() -> Result<TempDir> {
     Ok(dir)
 }
 
+/// Take a lock without waiting. It lasts until the file is closed.
+pub fn lock_file(file: &File, exclusive: bool) -> io::Result<()> {
+    let kind = if exclusive {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_SH
+    };
+    // SAFETY: the descriptor stays open for the duration of the call.
+    if unsafe { libc::flock(file.as_raw_fd(), kind | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Exclude other hpcbox processes from a directory on every node that mounts it.
+/// NFS keeps a lock on the directory itself local to one node. The lock that
+/// counts is therefore on a regular file in it, opened for writing. The lock on
+/// the directory only excludes hpcbox 0.4.0 and older on the same node.
+pub fn lock_dir(dir: &Path, name: &str, exclusive: bool) -> io::Result<Vec<File>> {
+    let mut locks = vec![File::open(dir)?];
+    let path = dir.join(name);
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options
+        .clone()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path);
+    let file = match file {
+        // A reader may have no write access here, or no space for a new file. A lock
+        // that somebody else created still counts for it.
+        Err(_) if !exclusive => match options.open(&path) {
+            Err(e) if e.kind() == NotFound => None,
+            file => Some(file?),
+        },
+        file => Some(file?),
+    };
+    if let Some(file) = file {
+        let m = file.metadata()?;
+        if !m.is_file() || m.uid() != uid() || m.nlink() != 1 {
+            return Err(io::Error::other(format!("invalid lock file {name}")));
+        }
+        locks.push(file);
+    }
+    for file in &locks {
+        lock_file(file, exclusive)?;
+    }
+    Ok(locks)
+}
+
 /// A single owner serializes all admission decisions, including across sessions.
 /// Neither this directory nor its lock is ever bound into a sandbox.
 pub struct State {
     pub root: PathBuf,
-    _lock: File,
+    _lock: Vec<File>,
     _temporary: Option<TempDir>,
 }
 
@@ -66,21 +126,43 @@ impl State {
         }
         private_dir(p)?;
         let root = p.canonicalize()?;
-        let lock = File::open(&root)?;
-        // SAFETY: lock owns this live file descriptor for the entire session.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            bail!(
-                "state {} is busy or cannot be locked: {}",
-                root.display(),
-                std::io::Error::last_os_error()
-            );
-        }
         let marker = root.join(MARKER);
-        if !marker.try_exists()? {
+        let is_new = || -> Result<bool> {
+            let empty =
+                fs::read_dir(&root)?.all(|entry| entry.is_ok_and(|e| e.file_name() == LOCK));
+            // Look for the marker last. Another process may be adding it right now.
+            if marker.try_exists()? {
+                return Ok(false);
+            }
             ensure!(
-                create && fs::read_dir(&root)?.next().is_none(),
+                create && empty,
                 "state must be empty or an existing hpcbox state directory"
             );
+            Ok(true)
+        };
+        // Check before adding a lock file, so that a mistyped directory stays
+        // untouched. Only the second answer, under the lock, is reliable.
+        is_new()?;
+        let lock = lock_dir(&root, LOCK, true).map_err(|e| {
+            let text = if e.kind() == WouldBlock {
+                let holder = fs::read_to_string(root.join(LOCK)).unwrap_or_default();
+                let holder = match holder.trim() {
+                    "" => String::new(),
+                    who => format!(", last taken by {who}"),
+                };
+                format!("state {} is busy{holder}", root.display())
+            } else {
+                format!("cannot lock state {}", root.display())
+            };
+            anyhow::Error::new(e).context(text)
+        })?;
+        // Only a hint for the message above. The lock itself decides.
+        let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        if let Some(mut file) = lock.last() {
+            let _ = file.set_len(0);
+            let _ = writeln!(file, "pid {} on {}", process::id(), host.trim());
+        }
+        if is_new()? {
             File::create_new(&marker)?;
         }
         private_dir(&root.join("home"))?;

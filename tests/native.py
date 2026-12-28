@@ -2,6 +2,7 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -530,6 +531,10 @@ class Native(unittest.TestCase):
                 self.assertIsNone(child.poll())
                 busy = self.invoke("claude", "--refresh", case="rotate", code=125)
                 self.assertIn("in use", busy.stderr)
+                # Another node sees a lock on a file, not one on the directory.
+                with self.claude.with_name(".hpcbox.lock").open("r+") as lock:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 out, err = child.communicate(timeout=10)
                 self.assertEqual(child.returncode, 124, (out, err))
             finally:
@@ -542,6 +547,23 @@ class Native(unittest.TestCase):
         before = self.codex.read_bytes()
         self.invoke("codex", "--refresh", case="corrupt", code=125)
         self.assertEqual(self.codex.read_bytes(), before)
+
+    def test_login_directory_without_write_access(self):
+        # Reading a login needs no lock file. Refreshing one does, and nobody else is to blame.
+        self.addCleanup(self.claude.parent.chmod, 0o700)
+        self.claude.parent.chmod(0o500)
+        self.invoke("claude", "--json", "--model", "stub-native-model", case="shell")
+        err = self.invoke("claude", "--refresh", case="rotate", code=125).stderr
+        self.assertIn("cannot lock the login directory", err)
+        # A lock file that is already there still counts.
+        self.claude.parent.chmod(0o700)
+        path = self.claude.with_name(".hpcbox.lock")
+        with path.open("x") as lock:
+            path.chmod(0o400)
+            self.claude.parent.chmod(0o500)
+            self.invoke("claude", "--check")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("in use", self.invoke("claude", "--check", code=125).stderr)
 
     def test_refuse_conflicting_policies(self):
         for opts in (SLOT, ["--set", "OPENAI_API_KEY=override"], ["--env", "CODEX_API_KEY"]):

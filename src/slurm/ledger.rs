@@ -246,6 +246,12 @@ impl Broker {
             }
         } else {
             let (policy, view) = settings.context("no Slurm ledger in this state")?;
+            // A ledger that was deleted, or that this node cannot see yet, must not start
+            // again at ticket 1. Its directory exists before anything is submitted.
+            ensure!(
+                !dir.join("1").try_exists()?,
+                "the Slurm ledger is missing from this state, check it or use a fresh state directory"
+            );
             let mut bytes = [0u8; 8];
             File::open("/dev/urandom")?.read_exact(&mut bytes)?;
             let tag = format!("hb-{:016x}", u64::from_le_bytes(bytes));

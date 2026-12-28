@@ -1,5 +1,6 @@
 """Linux smoke tests for a built binary. No real Slurm commands or remote APIs."""
 
+import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -255,6 +256,75 @@ with socket.socket() as server:
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)
+
+    def test_state_lock(self):
+        # A mistyped directory stays untouched.
+        foreign = self.root / "foreign"
+        foreign.mkdir(mode=0o700)
+        (foreign / "notes").write_text("mine")
+        self.invoke("--state", foreign, "jobs", code=125)
+        self.assertEqual([p.name for p in foreign.iterdir()], ["notes"])
+        process = subprocess.Popen(
+            [BIN, "run", "-w", self.work, "--state", self.state, "--"]
+            + ["sh", "-c", "touch ready; exec sleep 20"],
+            cwd=self.root,
+            env=self.environ,
+        )
+        try:
+            for _ in range(100):
+                if (self.work / "ready").exists():
+                    break
+                time.sleep(0.03)
+            # NFS forwards a lock on a file opened for writing. It keeps a lock on a
+            # directory to one node, where another node would not see it.
+            with (self.state / "lock").open("r+") as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # hpcbox 0.4.0 only looks at the directory.
+            directory = os.open(self.state, os.O_RDONLY)
+            self.addCleanup(os.close, directory)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            busy = self.session("true", "--state", self.state, code=125).stderr
+            self.assertIn(f"is busy, last taken by pid {process.pid} on ", busy)
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+        self.session("true", "--state", self.state)
+        (self.state / "lock").rename(self.root / "lock")
+        (self.state / "lock").symlink_to(self.root / "lock")
+        err = self.session("true", "--state", self.state, code=125).stderr
+        self.assertIn("cannot lock state", err)
+        (self.state / "lock").unlink()
+        os.link(self.root / "lock", self.state / "lock")
+        err = self.session("true", "--state", self.state, code=125).stderr
+        self.assertIn("invalid lock file", err)
+
+    def test_parallel_first_starts(self):
+        for i in range(10):
+            command = [BIN, "run", "-w", self.work, "--state", self.root / f"state{i}", "--", "true"]
+            starts = [
+                subprocess.Popen(
+                    command, cwd=self.root, env=self.environ, stderr=subprocess.PIPE, text=True
+                )
+                for _ in range(6)
+            ]
+            errors = [(p.communicate(timeout=20)[1], p.returncode) for p in starts]
+            self.assertIn(("", 0), errors)
+            for err, code in errors:
+                self.assertTrue(code == 0 or (code == 125 and "is busy" in err), (err, code))
+
+    def test_missing_ledger_is_not_replaced(self):
+        opts = self.scheduler("hold")
+        ledger = self.state / "slurm.json"
+        self.session("true", *opts)
+        # A first start that was interrupted leaves no ledger, and no job either.
+        ledger.unlink()
+        self.session("hpcbox submit -- true", *opts)
+        ledger.rename(self.root / "saved")
+        self.assertIn("ledger is missing", self.session("true", *opts, code=125).stderr)
+        (self.root / "saved").rename(ledger)
+        self.assertEqual(self.manage("status", "1")["job"]["slurm_id"], 7001)
 
     def policy(self, text):
         self.config.write_text(text)
