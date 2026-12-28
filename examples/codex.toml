@@ -1,0 +1,18 @@
+# Pass the CLI and its packaged bwrap helper with --tool as shown in README.
+entrypoint = [
+  "/tools/codex",
+  "-c", 'model_provider="hpcbox"',
+  "-c", 'model_providers.hpcbox={name="hpcbox",base_url="http://127.0.0.1:8100/v1",env_key="PROXY_PLACEHOLDER",wire_api="responses",supports_websockets=false}',
+  "-c", 'web_search="disabled"',
+  "-c", "check_for_update_on_startup=false",
+]
+
+[env]
+PROXY_PLACEHOLDER = "sandbox-placeholder"
+
+[[api]]
+origin = "https://api.openai.com"
+port = 8100
+paths = ["/v1/responses", "/v1/responses/compact"]
+key_env = "OPENAI_API_KEY"
+max_requests = 200

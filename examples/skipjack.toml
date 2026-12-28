@@ -1,0 +1,31 @@
+# Opt in by copying this to a trusted directory, selecting an approved account
+# and setting any required site billing acknowledgement yourself.
+[slurm]
+bin_dir = "/opt/mprov/cloack/slurm/current/bin"
+partition = "med"
+gpu_partition = "a100"
+# account = "your-approved-account"
+# comment = "accept_cost"
+# Requests are job totals. Raising max_nodes also requires srun in bin_dir.
+max_nodes = 1
+max_cpus = 8
+max_mem_mb = 32768
+max_minutes = 120
+max_gpus = 1
+max_active = 2
+max_per_minute = 3
+max_jobs = 16
+job_network = "none"
+# Optionally allow only this exact argv and reject all --script submissions.
+# Mount a reviewed trainer and its dependencies read-only before using this.
+# allowed_argv = ["/opt/pt/bin/python", "-I", "-B", "-u", "/approved/train.py"]
+# Optional cumulative ceiling for a budgeted study, in allocated GPU-minutes.
+# gpu_minutes = 480
+
+# Optional worker-only inference. Use dedicated credentials for experiments.
+# [[slurm.api]]
+# origin = "https://api.openai.com"
+# port = 8200
+# paths = ["/v1/responses"]
+# key_file = "/absolute/shared/private/experiment-key"
+# max_requests = 100

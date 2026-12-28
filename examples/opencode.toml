@@ -1,0 +1,32 @@
+# Change model names and the trusted OpenAI-compatible upstream for your deployment.
+entrypoint = ["/tools/opencode"]
+
+[env]
+OPENCODE_DISABLE_AUTOUPDATE = "1"
+OPENCODE_DISABLE_MODELS_FETCH = "1"
+OPENCODE_CONFIG_CONTENT = '''
+{
+  "provider": {
+    "lab": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Lab",
+      "options": { "baseURL": "http://127.0.0.1:8100/v1", "apiKey": "sandbox-placeholder" },
+      "models": {
+        "lab-model": { "name": "lab-model", "limit": { "context": 65536, "output": 8192 } }
+      }
+    }
+  },
+  "enabled_providers": ["lab"],
+  "model": "lab/lab-model",
+  "small_model": "lab/lab-model",
+  "share": "disabled",
+  "autoupdate": false
+}
+'''
+
+[[api]]
+origin = "http://127.0.0.1:8000"
+port = 8100
+paths = ["/v1/chat/completions"]
+key_env = "LAB_API_KEY"
+max_requests = 200

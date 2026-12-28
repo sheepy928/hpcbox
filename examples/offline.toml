@@ -1,0 +1,10 @@
+# Small CPU session. Override the wall clock with --timeout SECONDS.
+network = "none"
+
+[limits]
+timeout_secs = 3600
+open_files = 4096
+file_size_mb = 2048
+# Per-process limits. Large address spaces are common with numerical libraries.
+# cpu_secs = 1800
+# address_space_mb = 16384

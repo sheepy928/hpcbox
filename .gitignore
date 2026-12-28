@@ -1,0 +1,6 @@
+/target/
+/bin/
+*.local.toml
+
+/dist/
+/verification/

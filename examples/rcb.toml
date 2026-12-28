@@ -1,0 +1,9 @@
+# Filesystem convention for an already prepared individual assignment.
+# Pass --workspace and the extra --ro/--rw mounts described in the README.
+workspace_target = "/rcb/workspace"
+
+[env]
+HF_HOME = "/rcb/workspace/.cache/huggingface"
+PIP_CACHE_DIR = "/rcb/workspace/.cache/pip"
+UV_CACHE_DIR = "/rcb/workspace/.cache/uv"
+TORCH_HOME = "/rcb/workspace/.cache/torch"
