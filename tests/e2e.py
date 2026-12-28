@@ -543,6 +543,24 @@ hpcbox submit --nodes 3 --cpus 15 -- true
         # The policy's maximum caps the share, and every node gets the same.
         self.assertEqual(memory, [32000, 50000, 49998])
 
+    def test_job_environment(self):
+        opts = self.scheduler("execute", max_nodes=2)
+        profile = self.root / "profile.toml"
+        text = 'job_env=["CACHE", "RANK"]\n[env]\nCACHE="/work/a b"\nRANK="9"\nAGENT="1"\n'
+        profile.write_text(text)
+        opts += ["-c", profile, "--env", "EXPORTED"]
+        show = "sh -c 'echo \"$CACHE,$AGENT,$EXPORTED,$RANK\"'"
+        self.session(f"hpcbox submit -- {show}; {show} > agent", *opts)
+        self.assertEqual((self.work / "agent").read_text(), "/work/a b,1,shared,9\n")
+        self.assertEqual(self.manage("logs", "1")["text"], "/work/a b,,,9\n")
+        # The scheduler's own values win, and a task's record holds nothing else.
+        self.session(f"hpcbox submit --nodes 2 --cpus 2 -- {show}", *opts)
+        lines = self.manage("logs", "2")["text"].splitlines()
+        self.assertEqual(sorted(lines), ["/work/a b,,,0", "/work/a b,,,1"])
+        self.assertNotIn("CACHE", (self.state / "2/task-0.json").read_text())
+        profile.write_text(text.replace("a b", "c"))
+        self.assertIn("job_env", self.session("true", *opts, code=125).stderr)
+
     def test_distributed_step(self):
         opts = self.scheduler("execute", max_nodes=2)
         (self.work / "step.sh").write_text(
@@ -626,6 +644,8 @@ echo "finished $RANK"
         record = json.loads(path.read_text())
         del record["policy"]["max_nodes"]
         del record["policy"]["allowed_argv"]
+        del record["env"]
+        del record["tickets"][0]["reason"]
         del record["tickets"][0]["resources"]["nodes"]
         path.write_text(json.dumps(record))
         self.assertEqual(self.manage("status", "1")["job"]["resources"]["nodes"], 1)

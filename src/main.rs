@@ -170,6 +170,7 @@ impl Session {
                     &state,
                     slurm,
                     p.view.clone(),
+                    p.job_env.clone(),
                 )?;
             }
             Some(rt)

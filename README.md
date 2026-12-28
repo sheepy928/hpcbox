@@ -229,7 +229,7 @@ hpcbox run -c "$BOX_HOME/examples/rcb.toml" \
   --rw "$RUN/results=/rcb/results" --rw "$RUN/log=/rcb/log" -- bash
 ```
 
-This is an independent runner. It preserves the path convention. The current RCB dashboard still owns its own scheduling, policies, prompts, transcripts and trace data. Keep using its launcher for runs that require `rcb-submit` or dashboard accounting. A new workflow can use `hpcbox submit` and the other commands above. Record policy and runtime changes as distinct experimental conditions.
+This is an independent runner. It preserves the path convention. The profile's `job_env` hands its cache settings to batch jobs as well. The current RCB dashboard still owns its own scheduling, policies, prompts, transcripts and trace data. Keep using its launcher for runs that require `rcb-submit` or dashboard accounting. A new workflow can use `hpcbox submit` and the other commands above. Record policy and runtime changes as distinct experimental conditions.
 
 ## Build, verify and move
 

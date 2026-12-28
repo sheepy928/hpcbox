@@ -36,7 +36,7 @@ Only an explicit `hpcbox update` invocation on the host downloads a replacement.
 
 ## Composing a policy
 
-Use explicit `-c path/to/file.toml` options. No profile is discovered in an untrusted workspace. File paths for `workspace`, `state` and mount sources resolve relative to the profile containing them. CLI paths are relative to the caller. Shell-style environment expansion is absent in TOML. Repeated profiles concatenate `mounts`, `path_prepend`, `api` and `inherit` and combine distinct keys in `env`. Other duplicate settings and unknown fields are errors.
+Use explicit `-c path/to/file.toml` options. No profile is discovered in an untrusted workspace. File paths for `workspace`, `state` and mount sources resolve relative to the profile containing them. CLI paths are relative to the caller. Shell-style environment expansion is absent in TOML. Repeated profiles concatenate `mounts`, `path_prepend`, `api`, `inherit` and `job_env` and combine distinct keys in `env`. Other duplicate settings and unknown fields are errors.
 
 ```toml
 workspace = "trial/work"
@@ -48,6 +48,7 @@ gpu = false
 entrypoint = ["python3", "-u"]
 path_prepend = ["/opt/venv/bin"]
 inherit = ["LANG"]
+job_env = ["PIP_NO_INDEX"]
 
 [env]
 PIP_NO_INDEX = "1"
@@ -76,7 +77,7 @@ open_files = 512
 
 An entrypoint is a literal prefix for the argv after `--`. Without one, a guest command is required. CLI workspace, state, timeout and network options take precedence over file defaults. `--read-only` and `--gpu` enable their corresponding flags. `--tool FILE` shares one executable read-only at `/tools/<filename>` with the agent only. To make a tool available to both roles, use a regular read-only mount instead. Guest PATH starts with `/box/bin`, followed by `path_prepend`, `/tools` and standard binary directories.
 
-Environment construction starts from an empty set. The launcher sets a minimal identity, locale, terminal, PATH, `TMPDIR` and `HPCBOX_WORKSPACE`. `--env NAME` passes the actual named host value through. `--set NAME=VALUE` passes a literal that can also appear in process listings. Use both with care. Agent variables are excluded from batch jobs. Batch jobs receive selected scheduler metadata and GPU visibility when applicable. Set cache paths in the payload as needed. Core dumps are disabled. `cpu_secs`, `address_space_mb`, `file_size_mb` and `open_files` lower per-process rlimits. These are not aggregate guards. In particular, address space differs from resident RAM.
+Environment construction starts from an empty set. The launcher sets a minimal identity, locale, terminal, PATH, `TMPDIR` and `HPCBOX_WORKSPACE`. `--env NAME` passes the actual named host value through. `--set NAME=VALUE` passes a literal that can also appear in process listings. Use both with care. Agent variables are excluded from batch jobs, except those that `job_env` names. It takes variables with a literal value from `[env]` or `--set`, for example cache paths. With a `[slurm]` table it refuses host variables passed with `inherit` or `--env`, because the state keeps the values in plain text. Use `--set` to change such a variable for one run. Batch jobs also receive selected scheduler metadata and GPU visibility when applicable. Core dumps are disabled. `cpu_secs`, `address_space_mb`, `file_size_mb` and `open_files` lower per-process rlimits. These are not aggregate guards. In particular, address space differs from resident RAM.
 
 Use a site-managed Slurm allocation for CPU and memory enforcement. On clusters that enforce per-step cgroups, a trusted operator can run a session inside an existing allocation with `srun --exact --nodes=1 --ntasks=1 --cpus-per-task=4 --mem=8G /absolute/path/hpcbox run -w /absolute/work -- python3 analysis.py`. Verify site configuration and policy before relying on step isolation. See [Slurm job steps](https://slurm.schedmd.com/srun.html) and [cgroup settings](https://slurm.schedmd.com/cgroup.conf.html).
 

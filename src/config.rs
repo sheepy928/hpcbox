@@ -86,6 +86,7 @@ struct FileConfig {
     gpu: bool,
     mounts: Vec<Mount>,
     env: BTreeMap<String, String>,
+    job_env: Vec<String>,
     inherit: Vec<String>,
     path_prepend: Vec<PathBuf>,
     limits: Limits,
@@ -132,7 +133,7 @@ fn load_files(configs: &[PathBuf]) -> Result<FileConfig> {
             };
             match (key.as_str(), old, value) {
                 (
-                    "mounts" | "api" | "inherit" | "path_prepend",
+                    "mounts" | "api" | "inherit" | "job_env" | "path_prepend",
                     Value::Array(a),
                     Value::Array(b),
                 ) => a.extend(b),
@@ -168,6 +169,8 @@ pub struct Policy {
     pub network: Network,
     pub gpu: bool,
     pub env: BTreeMap<String, String>,
+    /// The part of env that batch jobs get as well.
+    pub job_env: BTreeMap<String, String>,
     pub slurm: Option<Slurm>,
     pub api: Vec<Endpoint>,
 }
@@ -423,6 +426,18 @@ impl Policy {
             variable(k)?;
             ensure!(!v.contains('\0'), "NUL in environment value");
         }
+        let mut job_env = BTreeMap::new();
+        for k in c.job_env {
+            // The state keeps these values in plain text. No host secret belongs there.
+            ensure!(
+                c.slurm.is_none() || !inherited.contains(&k),
+                "job_env cannot pass on {k} from the host environment, use --set {k}=VALUE"
+            );
+            let v = c.env.get(&k).with_context(|| {
+                format!("job_env names {k}, which neither [env] nor --set defines")
+            })?;
+            job_env.insert(k, v.clone());
+        }
         if let Some(t) = opts.timeout {
             c.limits.timeout_secs = Some(t);
         }
@@ -476,6 +491,7 @@ impl Policy {
             network,
             gpu: opts.gpu || c.gpu,
             env: c.env,
+            job_env,
             slurm: c.slurm,
             api: c.api,
         })
@@ -484,7 +500,7 @@ impl Policy {
     pub fn plan(&self) -> serde_json::Value {
         serde_json::json!({
             "view":self.view,"state":self.state,"network":self.network,"gpu":self.gpu,"limits":self.limits,
-            "entrypoint":self.entrypoint.first(),"env_names":self.env.keys().collect::<Vec<_>>(),"slurm":self.slurm,"api":self.api
+            "entrypoint":self.entrypoint.first(),"env_names":self.env.keys().collect::<Vec<_>>(),"job_env_names":self.job_env.keys().collect::<Vec<_>>(),"slurm":self.slurm,"api":self.api
         })
     }
 }

@@ -66,6 +66,9 @@ struct Ledger {
     tag: String,
     policy: Slurm,
     view: View,
+    /// Variables the operator chose for all jobs.
+    #[serde(default)]
+    env: BTreeMap<String, String>,
     tickets: Vec<Ticket>,
 }
 
@@ -237,18 +240,21 @@ pub(super) struct Broker {
 }
 
 impl Broker {
-    pub fn open(dir: &Path, settings: Option<(Slurm, View)>) -> Result<Self> {
+    pub fn open(
+        dir: &Path,
+        settings: Option<(Slurm, View, BTreeMap<String, String>)>,
+    ) -> Result<Self> {
         let path = dir.join("slurm.json");
         if path.try_exists()? {
             let book: Ledger = read_json(&path)?;
-            if let Some((policy, view)) = &settings {
+            if let Some((policy, view, env)) = &settings {
                 ensure!(
-                    book.policy == *policy && book.view == *view,
-                    "Slurm policy or filesystem changed; use a fresh state directory"
+                    book.policy == *policy && book.view == *view && book.env == *env,
+                    "Slurm policy, job_env or filesystem changed; use a fresh state directory"
                 );
             }
         } else {
-            let (policy, view) = settings.context("no Slurm ledger in this state")?;
+            let (policy, view, env) = settings.context("no Slurm ledger in this state")?;
             // A ledger that was deleted, or that this node cannot see yet, must not start
             // again at ticket 1. Its directory exists before anything is submitted.
             ensure!(
@@ -271,6 +277,7 @@ impl Broker {
                     tag,
                     policy,
                     view,
+                    env,
                     tickets: vec![],
                 },
             )?;
@@ -395,6 +402,7 @@ impl Broker {
                         script,
                         resources: resources.clone(),
                         view,
+                        env: book.env.clone(),
                         network: book.policy.job_network,
                         srun: (resources.nodes > 1).then(|| book.policy.bin_dir.join("srun")),
                         api: book.policy.api.clone(),
@@ -458,6 +466,8 @@ impl Broker {
 #[derive(Serialize, Deserialize)]
 struct JobSpec {
     view: View,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
     resources: Resources,
     script: bool,
     argv: Vec<String>,
@@ -469,6 +479,7 @@ struct JobSpec {
 
 /// Run by Slurm using the protected worker snapshot. No submission socket,
 /// agent home, parent environment or model credentials reach this process's guest.
+/// Of the agent's variables it only gets those the operator named in job_env.
 pub fn worker(dir: &Path, task: bool) -> Result<i32> {
     let spec: JobSpec = read_json(&dir.join("job.json"))?;
     let resources = &spec.resources;
@@ -514,6 +525,10 @@ pub fn worker(dir: &Path, task: bool) -> Result<i32> {
     } else {
         dir.join("home")
     };
+    // Values of the scheduler win.
+    for (k, v) in spec.env {
+        env.entry(k).or_insert(v);
+    }
     let script = dir.join("script");
     Sandbox {
         view: &spec.view,

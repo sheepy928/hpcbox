@@ -7,6 +7,7 @@ use crate::{
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     os::unix::net::UnixStream,
     path::Path,
@@ -28,8 +29,16 @@ type Reply = Result<Value, String>;
 
 /// Only this session's private Unix socket is bound into the agent. The
 /// handle is a capability. Requests never supply a user, run ID or path.
-pub fn listen(rt: &Runtime, socket: &Path, state: &State, slurm: Slurm, view: View) -> Result<()> {
-    let broker = Arc::new(Mutex::new(Broker::open(&state.root, Some((slurm, view)))?));
+pub fn listen(
+    rt: &Runtime,
+    socket: &Path,
+    state: &State,
+    slurm: Slurm,
+    view: View,
+    env: BTreeMap<String, String>,
+) -> Result<()> {
+    let broker = Broker::open(&state.root, Some((slurm, view, env)))?;
+    let broker = Arc::new(Mutex::new(broker));
     let _guard = rt.enter();
     let listener = UnixListener::bind(socket)?;
     let sem = Arc::new(Semaphore::new(16));

@@ -196,6 +196,10 @@ fn invalid_policies_fail_closed() {
         "positive",
     );
     refused(plan(p,"workspace='project'\n[env]\nKEY='secret'\n[[api]]\nport=8010\norigin='https://example.com'\npaths=['/v1/messages']\nkey_env='KEY'"),"must remain outside");
+    refused(
+        plan(p, "workspace='project'\njob_env=['CACHE']"),
+        "neither [env] nor --set",
+    );
     let api = "workspace='project'\n[[api]]\nport=8081\n";
     for s in [
         "origin='http://example.org'\npaths=['/v1/messages']",
@@ -251,7 +255,7 @@ fn profiles_resolve_paths_separately_and_never_override_each_other() {
     let add = extra.join("add.toml");
     fs::write(
         &add,
-        "state='../state'\n[env]\nB='b'\n[[mounts]]\nsource='data'\ntarget='/data'",
+        "state='../state'\njob_env=['A','B']\n[env]\nB='b'\n[[mounts]]\nsource='data'\ntarget='/data'",
     )
     .unwrap();
     let call = || {
@@ -278,8 +282,41 @@ fn profiles_resolve_paths_separately_and_never_override_each_other() {
     assert_eq!(parsed["view"]["mounts"][1]["target"], "/tools/true");
     assert_eq!(parsed["state"], p.join("state").to_str().unwrap());
     assert_eq!(parsed["env_names"], serde_json::json!(["A", "B"]));
+    assert_eq!(parsed["job_env_names"], serde_json::json!(["A", "B"]));
     fs::write(&add, "network='host'").unwrap();
     refused(call(), "duplicate policy setting network");
     fs::write(&add, "[env]\nA='duplicate'").unwrap();
     refused(call(), "duplicate policy setting env.A");
+}
+
+#[test]
+fn jobs_only_get_variables_with_a_literal_value() {
+    let d = test_dir();
+    let p = d.path();
+    let bin = p.join("bin");
+    fs::create_dir(&bin).unwrap();
+    for tool in ["sbatch", "squeue", "sacct", "scancel"] {
+        std::os::unix::fs::symlink("/usr/bin/true", bin.join(tool)).unwrap();
+    }
+    fs::write(p.join("cache.toml"), "job_env=['CACHE']\n[env]\nCACHE='a'").unwrap();
+    fs::write(p.join("more.toml"), "job_env=['MORE']\n[env]\nMORE='b'").unwrap();
+    let slurm = format!("state='state'\n[slurm]\nbin_dir='{}'", bin.display());
+    fs::write(p.join("slurm.toml"), slurm).unwrap();
+    let plan = |args: &[&str]| {
+        let mut command = cmd(p);
+        command.env("CACHE", "from-host");
+        command.args(["plan", "-w", "project", "-c", "cache.toml"]);
+        command.args(args).output().unwrap()
+    };
+    // Several profiles add up.
+    let out = plan(&["-c", "slurm.toml", "-c", "more.toml"]);
+    let shown: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(shown["job_env_names"], serde_json::json!(["CACHE", "MORE"]));
+    // The state would keep the value of a host variable in plain text.
+    let host = plan(&["-c", "slurm.toml", "--env", "CACHE"]);
+    refused(host, "use --set CACHE=VALUE");
+    let literal = plan(&["-c", "slurm.toml", "--set", "CACHE=b"]);
+    assert!(literal.status.success(), "{literal:?}");
+    // Without Slurm there are no jobs, and the profile still works with --env.
+    assert!(plan(&["--env", "CACHE"]).status.success());
 }

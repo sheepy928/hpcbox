@@ -1,6 +1,8 @@
 # Filesystem convention for an already prepared individual assignment.
 # Pass --workspace and the extra --ro/--rw mounts described in the README.
 workspace_target = "/rcb/workspace"
+# Batch jobs use the same caches.
+job_env = ["HF_HOME", "PIP_CACHE_DIR", "UV_CACHE_DIR", "TORCH_HOME"]
 
 [env]
 HF_HOME = "/rcb/workspace/.cache/huggingface"
